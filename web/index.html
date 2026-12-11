@@ -43,12 +43,12 @@
   <div class="stage">
     <video id="video" autoplay playsinline muted></video>
     <div class="frame"></div>
-    <div class="busy" id="busy"><div><span class="spin"></span> Checking… <span id="elapsed">0 s</span></div></div>
+    <div class="busy" id="busy"><div><span class="spin"></span> <span id="busyText">Checking…</span> <span id="elapsed">0 s</span></div></div>
   </div>
   <div class="row">
     <label>Camera <select id="camera"></select></label>
     <span style="flex:1"></span>
-    <button id="check">Check &nbsp;⌘↩</button>
+    <button id="check">Check</button>
     <button id="stop">Stop &nbsp;esc</button>
   </div>
   <div class="row">
@@ -59,7 +59,7 @@
   <div class="status" id="status">Starting camera…</div>
 </div>
 <div class="right" id="result">
-  <p class="note">Place the sheet upright inside the dashed frame and press Check (⌘↩).</p>
+  <p class="note" id="hint">Place the sheet inside the dashed frame and press Check.</p>
 </div>
 
 <script>
@@ -109,15 +109,33 @@ navigator.mediaDevices.addEventListener("devicechange", async () => {
   else if (cur) camSel.value = cur.getSettings().deviceId;
 });
 
-function snapshot(maxSide = 2400) {
-  const w = video.videoWidth, h = video.videoHeight;
-  if (!w || !h) return null;
+function scaled(src, w, h, maxSide) {
   const s = Math.min(1, maxSide / Math.max(w, h));
   const c = document.createElement("canvas");
   c.width = Math.round(w * s); c.height = Math.round(h * s);
-  c.getContext("2d").drawImage(video, 0, 0, c.width, c.height);
-  return c.toDataURL("image/jpeg", 0.85);
+  c.getContext("2d").drawImage(src, 0, 0, c.width, c.height);
+  return c;
 }
+function snapshot(maxSide = 2400) {
+  const w = video.videoWidth, h = video.videoHeight;
+  return (w && h) ? scaled(video, w, h, maxSide) : null;
+}
+// Rotate a canvas clockwise by 0/90/180/270 degrees.
+function rotate(src, deg) {
+  if (!deg) return src;
+  const c = document.createElement("canvas");
+  const side = deg % 180 !== 0;
+  c.width = side ? src.height : src.width; c.height = side ? src.width : src.height;
+  const x = c.getContext("2d");
+  x.translate(c.width / 2, c.height / 2); x.rotate(deg * Math.PI / 180);
+  x.drawImage(src, -src.width / 2, -src.height / 2);
+  return c;
+}
+async function post(url, body, signal) {
+  const r = await fetch(url, { method: "POST", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  return r.json();
+}
+const jpeg64 = c => c.toDataURL("image/jpeg", 0.85).split(",")[1];
 
 let tick = null;
 function setBusy(on) {
@@ -135,8 +153,7 @@ const STYLE = {
   no_math: ["No maths found", "?", "#777"],
 };
 
-function render({ result, raw, seconds, model, error, degrees, upright }, sentUrl) {
-  if (upright) sentUrl = upright;
+function render({ result, raw, seconds, model, error, degrees }, sentUrl) {
   let h = "";
   if (error) h += `<p class="err">⚠ ${esc(error)}</p>`;
   if (result) {
@@ -161,17 +178,24 @@ function render({ result, raw, seconds, model, error, degrees, upright }, sentUr
 
 async function check() {
   if (controller) return;
-  const url = snapshot();
-  if (!url) { render({ error: "No camera frame yet." }); return; }
+  const full = snapshot();
+  if (!full) { render({ error: "No camera frame yet." }); return; }
   controller = new AbortController();
   setBusy(true);
+  let url = full.toDataURL("image/jpeg", 0.85);
   try {
-    const r = await fetch("/api/check", {
-      method: "POST", signal: controller.signal, headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ image: url.split(",")[1], question: $("question").value,
-                             careful: $("careful").checked, size: `${video.videoWidth}x${video.videoHeight}` }),
-    });
-    const data = await r.json();
+    // 1. Which way does the sheet face? (Apple Vision on a Mac, a quick model check elsewhere)
+    $("busyText").textContent = "Turning upright…";
+    const thumb = scaled(full, full.width, full.height, 1400);
+    const o = await post("/api/orient", { image: jpeg64(thumb) }, controller.signal);
+    const degrees = (o && o.degrees) || 0;
+    // 2. Turn it upright here in the browser, then check it.
+    const upright = rotate(full, degrees);
+    url = upright.toDataURL("image/jpeg", 0.85);
+    $("busyText").textContent = "Checking…";
+    const data = await post("/api/check", { image: url.split(",")[1], question: $("question").value, degrees,
+      careful: $("careful").checked, size: `${upright.width}x${upright.height}` }, controller.signal);
+    data.degrees = degrees;
     render(data, url);
     const v = data.result && (data.result.verdict || "").toLowerCase();
     if (v === "correct" || v === "incorrect") beep(v === "correct");
@@ -194,6 +218,11 @@ function beep(good) {
   } catch {}
 }
 
+const isMac = /Mac|iPhone|iPad/.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent);
+const checkKeys = isMac ? "⌘↩" : "Ctrl+Enter";
+$("check").innerHTML = `Check &nbsp;${checkKeys}`;
+$("stop").innerHTML = "Stop &nbsp;Esc";
+$("hint").textContent = `Place the sheet inside the dashed frame and press Check (${checkKeys}). Any orientation works: it is turned upright first.`;
 $("check").onclick = check;
 $("stop").onclick = stop;
 $("auto").onchange = e => { clearInterval(timer); timer = e.target.checked ? setInterval(() => { if (!controller) check(); }, 15000) : null; };
