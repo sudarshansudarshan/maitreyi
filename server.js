@@ -2,7 +2,7 @@
 // Serves the page, finds which way the sheet faces, and relays checks to MiniMax.
 //
 // Start:  node server.js        then open http://localhost:4747
-// Key:    ../minimax_key.txt (or ./minimax_key.txt, or the MINIMAX_API_KEY env var)
+// Key:    minimax_key.txt next to this file (or the MINIMAX_API_KEY environment variable)
 // Listens on 127.0.0.1 only, so other computers cannot reach it.
 
 const http = require("http");
@@ -14,7 +14,7 @@ const { execFile } = require("child_process");
 const PORT = Number(process.env.PORT || 4747);
 const ENDPOINT = process.env.MINIMAX_ENDPOINT || "https://api.minimax.io/v1/chat/completions";
 const MODEL = process.env.MINIMAX_MODEL || "MiniMax-M3";
-const ORIENT_BIN = path.join(__dirname, process.platform === "win32" ? "orient.exe" : "orient");
+const ORIENT_BIN = path.join(__dirname, "orient", "orient"); // optional macOS helper, built by orient/build.sh
 
 function log(msg) { console.log(`[${new Date().toLocaleTimeString()}] ${msg}`); }
 
@@ -97,7 +97,7 @@ async function callMiniMax(key, messages, { thinking = false, maxTokens = 32000,
 const imageMsg = b64 => ({ type: "image_url", image_url: { url: `data:image/jpeg;base64,${b64}` } });
 
 // Which clockwise rotation (0/90/180/270) makes the sheet upright?
-// macOS: on-device Apple Vision helper (web/orient). Elsewhere: a quick model question.
+// macOS with the optional helper (orient/orient): on-device Apple Vision. Otherwise: a quick model question.
 async function findRotation(b64, key, signal) {
   if (fs.existsSync(ORIENT_BIN)) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mathcheck-"));
@@ -143,7 +143,7 @@ async function check(req, res) {
   let input;
   try { input = await readJSON(req); } catch (e) { return send(res, e.code || 400, { error: e.message }); }
   const key = readKey();
-  if (!key) return send(res, 500, { error: "No MiniMax key. Put it in minimax_key.txt in the MathCheck folder." });
+  if (!key) return send(res, 500, { error: "No MiniMax key. Put it in minimax_key.txt next to server.js." });
 
   const q = (input.question || "").trim();
   const userText = q ? `The problem being solved is: ${q}\nCheck the handwritten working in this photo.`

@@ -1,5 +1,5 @@
-// Command-line helper used by the MathCheck web server:
-//   orient in.jpg out.jpg   → writes the upright photo to out.jpg, prints "<degrees> <scores>"
+// Optional macOS helper used by server.js to turn photos upright (Apple Vision, on-device):
+//   orient/orient in.jpg out.jpg   → writes the upright photo to out.jpg, prints "<degrees> <scores>"
 import Foundation
 import ImageIO
 

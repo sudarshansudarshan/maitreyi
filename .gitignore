@@ -3,12 +3,9 @@ minimax_key.txt
 *.key
 .env
 
-# Build outputs
-MathCheck.app/
-web/orient
-build_errors.txt
+# Built helper
+orient/orient
 
-# Local screenshots and macOS clutter
+# Local clutter
 *.png
 .DS_Store
-Publish to GitHub.command

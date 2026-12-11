@@ -1,4 +1,4 @@
-// Turns a photo of a handwritten sheet upright before it is checked.
+// Turns a photo of a handwritten sheet upright before it is checked (used by orient/main.swift).
 // Uses Apple's on-device text recognition (Vision): reads the photo at 0°, 90°, 180° and 270°
 // and keeps the angle at which the most text is recognised with the highest confidence.
 
