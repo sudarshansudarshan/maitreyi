@@ -1,0 +1,14 @@
+# Secrets: never commit the API key
+minimax_key.txt
+*.key
+.env
+
+# Build outputs
+MathCheck.app/
+web/orient
+build_errors.txt
+
+# Local screenshots and macOS clutter
+*.png
+.DS_Store
+Publish to GitHub.command

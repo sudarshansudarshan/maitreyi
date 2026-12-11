@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MathCheck</title>
+<style>
+  :root { color-scheme: dark; --bg:#1e1e20; --panel:#262628; --line:#3a3a3d; --text:#ececec; --muted:#9a9aa0;
+          --green:#34c759; --red:#ff453a; --orange:#ff9f0a; --blue:#0a84ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:var(--bg); color:var(--text);
+         display:grid; grid-template-columns: minmax(0,1fr) 440px; height:100vh; }
+  .left { display:flex; flex-direction:column; gap:12px; padding:16px; min-width:0; }
+  .stage { position:relative; flex:1; background:#000; border-radius:12px; overflow:hidden; min-height:300px; }
+  video { width:100%; height:100%; object-fit:contain; display:block; }
+  .frame { position:absolute; inset:40px; border:2px dashed rgba(255,255,255,.45); border-radius:12px; pointer-events:none; }
+  .busy { position:absolute; inset:0; display:none; align-items:center; justify-content:center; }
+  .busy.on { display:flex; }
+  .busy div { background:rgba(40,40,42,.85); padding:14px 20px; border-radius:10px; display:flex; gap:10px; align-items:center; }
+  .spin { width:18px; height:18px; border:3px solid #666; border-top-color:#fff; border-radius:50%; animation:s 0.8s linear infinite; }
+  @keyframes s { to { transform:rotate(360deg); } }
+  .row { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  select, input[type=text] { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:7px; padding:7px 9px; font:inherit; }
+  input[type=text] { flex:1; min-width:200px; }
+  button { font:inherit; font-weight:600; border:0; border-radius:8px; padding:9px 18px; color:#fff; cursor:pointer; }
+  #check { background:var(--blue); } #stop { background:var(--red); display:none; }
+  .status { font-size:12px; color:var(--muted); }
+  .right { background:var(--panel); border-left:1px solid var(--line); overflow-y:auto; padding:16px; }
+  .banner { display:flex; gap:12px; align-items:center; justify-content:center; color:#fff; font-size:26px; font-weight:700;
+            border-radius:12px; padding:16px; }
+  h3 { margin:16px 0 6px; font-size:15px; }
+  pre { margin:0; white-space:pre-wrap; font:14px/1.5 ui-monospace, Menlo, monospace; }
+  .step { display:flex; gap:8px; margin:6px 0; }
+  .step .ico { font-weight:700; } .ok { color:var(--green); } .bad { color:var(--red); }
+  .note { color:var(--muted); font-size:13px; }
+  .err { color:var(--red); }
+  .meta { color:var(--muted); font-size:12px; margin-top:6px; }
+  img.sent { width:100%; border-radius:8px; margin-top:6px; }
+</style>
+</head>
+<body>
+<div class="left">
+  <div class="stage">
+    <video id="video" autoplay playsinline muted></video>
+    <div class="frame"></div>
+    <div class="busy" id="busy"><div><span class="spin"></span> Checking… <span id="elapsed">0 s</span></div></div>
+  </div>
+  <div class="row">
+    <label>Camera <select id="camera"></select></label>
+    <span style="flex:1"></span>
+    <button id="check">Check &nbsp;⌘↩</button>
+    <button id="stop">Stop &nbsp;esc</button>
+  </div>
+  <div class="row">
+    <input type="text" id="question" placeholder="Optional: the question, if it is not written on the sheet">
+    <label title="Lets the model think before answering: more accurate on hard sheets, but can take a minute or more"><input type="checkbox" id="careful"> Careful (slower)</label>
+    <label><input type="checkbox" id="auto"> Auto-check every 15 s</label>
+  </div>
+  <div class="status" id="status">Starting camera…</div>
+</div>
+<div class="right" id="result">
+  <p class="note">Place the sheet upright inside the dashed frame and press Check (⌘↩).</p>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const video = $("video"), camSel = $("camera");
+let stream = null, controller = null, timer = null;
+
+function esc(s) { return String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+
+async function listCameras() {
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "videoinput");
+  camSel.innerHTML = devs.map(d => `<option value="${esc(d.deviceId)}">${esc(d.label || "Camera")}</option>`).join("");
+  return devs;
+}
+
+async function startCamera(deviceId) {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: deviceId ? { deviceId: { exact: deviceId }, width: { ideal: 3840 }, height: { ideal: 2160 } }
+                    : { width: { ideal: 3840 }, height: { ideal: 2160 } }, audio: false });
+  video.srcObject = stream;
+  const track = stream.getVideoTracks()[0];
+  camSel.value = track.getSettings().deviceId || deviceId || "";
+  const desk = /desk view/i.test(track.label);
+  $("status").textContent = `Camera: ${track.label}` + (desk ? "" :
+    "  ·  Desk View not selected: pick it from the Camera menu (needs your iPhone near the Mac).");
+}
+
+async function init() {
+  try {
+    await startCamera();                       // asks permission, makes labels visible
+    const devs = await listCameras();
+    const desk = devs.find(d => /desk view/i.test(d.label));
+    if (desk) await startCamera(desk.deviceId); else camSel.value = stream.getVideoTracks()[0].getSettings().deviceId;
+  } catch (e) {
+    $("status").innerHTML = `Camera blocked (${esc(e.name)}). <button id="enable" style="background:var(--blue);padding:5px 12px;margin-left:8px">Enable camera</button>
+      <span style="margin-left:8px">If no prompt appears: Safari › Settings for “localhost” › Camera › Allow, then reload.</span>`;
+    $("enable").onclick = init;
+  }
+}
+camSel.onchange = () => startCamera(camSel.value).catch(e => $("status").textContent = "Camera error: " + e.message);
+navigator.mediaDevices.addEventListener("devicechange", async () => {
+  const devs = await listCameras();
+  const desk = devs.find(d => /desk view/i.test(d.label));
+  const cur = stream && stream.getVideoTracks()[0];
+  if (desk && cur && !/desk view/i.test(cur.label)) startCamera(desk.deviceId);
+  else if (cur) camSel.value = cur.getSettings().deviceId;
+});
+
+function snapshot(maxSide = 2400) {
+  const w = video.videoWidth, h = video.videoHeight;
+  if (!w || !h) return null;
+  const s = Math.min(1, maxSide / Math.max(w, h));
+  const c = document.createElement("canvas");
+  c.width = Math.round(w * s); c.height = Math.round(h * s);
+  c.getContext("2d").drawImage(video, 0, 0, c.width, c.height);
+  return c.toDataURL("image/jpeg", 0.85);
+}
+
+let tick = null;
+function setBusy(on) {
+  clearInterval(tick);
+  if (on) { const t0 = Date.now(); $("elapsed").textContent = "0 s";
+            tick = setInterval(() => $("elapsed").textContent = Math.round((Date.now() - t0) / 1000) + " s", 1000); }
+  $("busy").classList.toggle("on", on);
+  $("check").style.display = on ? "none" : "";
+  $("stop").style.display = on ? "" : "none";
+}
+
+const STYLE = {
+  correct: ["Correct", "✓", "var(--green)"], incorrect: ["Incorrect", "✗", "var(--red)"],
+  partially_correct: ["Partly correct", "!", "var(--orange)"], unreadable: ["Can't read it", "?", "#777"],
+  no_math: ["No maths found", "?", "#777"],
+};
+
+function render({ result, raw, seconds, model, error, degrees, upright }, sentUrl) {
+  if (upright) sentUrl = upright;
+  let h = "";
+  if (error) h += `<p class="err">⚠ ${esc(error)}</p>`;
+  if (result) {
+    const [t, i, c] = STYLE[(result.verdict || "").toLowerCase()] || [result.verdict || "Unknown", "?", "#777"];
+    h += `<div class="banner" style="background:${c}"><span>${i}</span><span>${esc(t)}</span></div>`;
+    if (seconds) h += `<div class="meta">${esc(model)}, ${seconds.toFixed(1)} s${degrees ? `, photo turned ${degrees}° to upright` : ""}</div>`;
+    h += `<h3>What was read</h3><pre>${esc(result.transcription)}</pre>`;
+    if (Array.isArray(result.steps) && result.steps.length) {
+      h += `<h3>Step by step</h3>` + result.steps.map(s => {
+        const ok = s.ok === true || /^(true|yes|correct|ok)$/i.test(String(s.ok));
+        return `<div class="step"><span class="ico ${ok ? "ok" : "bad"}">${ok ? "✓" : "✗"}</span><div><pre>${esc(s.line)}</pre>${s.note ? `<div class="note">${esc(s.note)}</div>` : ""}</div></div>`;
+      }).join("");
+    }
+    if (result.correct_answer) h += `<h3>Correct answer</h3><div>${esc(result.correct_answer)}</div>`;
+    if (result.explanation) h += `<h3>Explanation</h3><div>${esc(result.explanation)}</div>`;
+  } else if (raw) {
+    h += `<p class="err">Could not read the model's reply as JSON.</p><h3>Raw model reply</h3><pre class="note">${esc(raw)}</pre>`;
+  }
+  if (sentUrl) h += `<h3>Frame sent</h3><img class="sent" src="${sentUrl}">`;
+  $("result").innerHTML = h;
+}
+
+async function check() {
+  if (controller) return;
+  const url = snapshot();
+  if (!url) { render({ error: "No camera frame yet." }); return; }
+  controller = new AbortController();
+  setBusy(true);
+  try {
+    const r = await fetch("/api/check", {
+      method: "POST", signal: controller.signal, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ image: url.split(",")[1], question: $("question").value,
+                             careful: $("careful").checked, size: `${video.videoWidth}x${video.videoHeight}` }),
+    });
+    const data = await r.json();
+    render(data, url);
+    const v = data.result && (data.result.verdict || "").toLowerCase();
+    if (v === "correct" || v === "incorrect") beep(v === "correct");
+  } catch (e) {
+    if (e.name === "AbortError") render({ error: "Stopped." }, url);
+    else render({ error: "Could not reach the MathCheck server: " + e.message }, url);
+  } finally { controller = null; setBusy(false); }
+}
+
+function stop() {
+  if (controller) controller.abort();
+  $("auto").checked = false; clearInterval(timer); timer = null;
+}
+
+function beep(good) {
+  try {
+    const a = new AudioContext(), o = a.createOscillator(), g = a.createGain();
+    o.frequency.value = good ? 880 : 220; g.gain.value = 0.08;
+    o.connect(g).connect(a.destination); o.start(); o.stop(a.currentTime + 0.18);
+  } catch {}
+}
+
+$("check").onclick = check;
+$("stop").onclick = stop;
+$("auto").onchange = e => { clearInterval(timer); timer = e.target.checked ? setInterval(() => { if (!controller) check(); }, 15000) : null; };
+document.addEventListener("keydown", e => {
+  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); check(); }
+  if (e.key === "Escape") stop();
+});
+init();
+</script>
+</body>
+</html>
