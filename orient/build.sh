@@ -4,6 +4,8 @@
 # Without it, the server asks the model which way the writing faces instead.
 set -e
 cd "$(dirname "$0")"
-swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.0" Orientation.swift main.swift -o orient
+mkdir -p ../.runtime/swift-modules
+swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.0" \
+  -module-cache-path ../.runtime/swift-modules Orientation.swift main.swift -o orient
 codesign --force --sign - orient >/dev/null 2>&1 || true
 echo "Built orient/orient"
