@@ -1,8 +1,8 @@
 // MathCheck web — local server (macOS, Windows, Linux).
-// Serves the page, finds which way the sheet faces, and relays checks to MiniMax.
+// Serves the page, finds which way the sheet faces, and relays checks to MiniMax or OpenRouter.
 //
-// Start:  node server.js        then open http://localhost:4747
-// Key:    minimax_key.txt next to this file (or the MINIMAX_API_KEY environment variable)
+// Start with the project-local Node.js runtime, then open http://localhost:4747.
+// Keys: minimax_key.txt for MiniMax and openrouter_key.txt for the OpenRouter fallback.
 // Listens on 127.0.0.1 only, so other computers cannot reach it.
 
 const http = require("http");
@@ -12,18 +12,37 @@ const os = require("os");
 const { execFile } = require("child_process");
 
 const PORT = Number(process.env.PORT || 4747);
-const ENDPOINT = process.env.MINIMAX_ENDPOINT || "https://api.minimax.io/v1/chat/completions";
-const MODEL = process.env.MINIMAX_MODEL || "MiniMax-M3";
+const MINIMAX_ENDPOINT = process.env.MINIMAX_ENDPOINT || "https://api.minimax.io/v1/chat/completions";
+const MINIMAX_MODEL = process.env.MINIMAX_MODEL || "MiniMax-M3";
+const OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
+const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL || "nvidia/nemotron-3.5-super-vl";
 const ORIENT_BIN = path.join(__dirname, "orient", "orient"); // optional macOS helper, built by orient/build.sh
+const MISSING_KEY = "No API key found. Paste a MiniMax key into minimax_key.txt or an OpenRouter key into openrouter_key.txt next to server.js.";
 
 function log(msg) { console.log(`[${new Date().toLocaleTimeString()}] ${msg}`); }
 
-function readKey() {
-  if (process.env.MINIMAX_API_KEY) return process.env.MINIMAX_API_KEY.trim();
-  for (const p of [path.join(__dirname, "minimax_key.txt"), path.join(__dirname, "..", "minimax_key.txt")]) {
-    try { return fs.readFileSync(p, "utf8").trim(); } catch {}
+function readKeyFile(file) {
+  try {
+    return fs.readFileSync(file, "utf8").trim();
+  } catch {
+    return "";
   }
-  return "";
+}
+
+function selectProvider() {
+  const miniMaxKey = process.env.MINIMAX_API_KEY?.trim() ||
+    readKeyFile(path.join(__dirname, "minimax_key.txt")) ||
+    readKeyFile(path.join(__dirname, "..", "minimax_key.txt"));
+  if (miniMaxKey) {
+    return { name: "MiniMax", model: MINIMAX_MODEL, key: miniMaxKey, complete: callMiniMax };
+  }
+
+  const openRouterKey = readKeyFile(path.join(__dirname, "openrouter_key.txt")) ||
+    process.env.OPENROUTER_API_KEY?.trim();
+  if (openRouterKey) {
+    return { name: "OpenRouter", model: OPENROUTER_MODEL, key: openRouterKey, complete: callOpenRouter };
+  }
+  return null;
 }
 
 const SYSTEM_PROMPT = `You are a careful mathematics teacher. You are shown a camera photo of a sheet of paper with handwritten mathematics.
@@ -72,12 +91,12 @@ function guard(res, ms) {
 }
 
 async function callMiniMax(key, messages, { thinking = false, maxTokens = 32000, signal }) {
-  const r = await fetch(ENDPOINT, {
+  const r = await fetch(MINIMAX_ENDPOINT, {
     method: "POST",
     signal,
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
     body: JSON.stringify({
-      model: MODEL, temperature: 0.1, max_tokens: maxTokens,
+      model: MINIMAX_MODEL, temperature: 0.1, max_tokens: maxTokens,
       thinking: { type: thinking ? "adaptive" : "disabled" },
       reasoning_split: true,
       messages,
@@ -94,11 +113,41 @@ async function callMiniMax(key, messages, { thinking = false, maxTokens = 32000,
   return typeof msg.content === "string" ? msg.content : (msg.content || []).map(p => p.text || "").join("");
 }
 
+async function callOpenRouter(key, messages, { thinking = false, maxTokens = 32000, signal }) {
+  const response = await fetch(OPENROUTER_ENDPOINT, {
+    method: "POST",
+    signal,
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    body: JSON.stringify({
+      model: OPENROUTER_MODEL, temperature: 0.1, max_tokens: maxTokens,
+      reasoning: { enabled: thinking, exclude: true },
+      messages,
+    }),
+  });
+  let data;
+  try {
+    data = await response.json();
+  } catch (error) {
+    if (signal.aborted) throw error;
+    if (response.ok) throw new Error("The response was not valid JSON.");
+  }
+  const choice = data?.choices?.[0];
+  const error = data?.error || choice?.error;
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}.${error?.message ? ` ${error.message}` : ""}`);
+  }
+  if (error || choice?.finish_reason === "error") {
+    throw new Error(error?.message || "The model could not complete the request.");
+  }
+  const content = choice?.message?.content;
+  return Array.isArray(content) ? content.map(part => part.text || "").join("") : (content ?? "");
+}
+
 const imageMsg = b64 => ({ type: "image_url", image_url: { url: `data:image/jpeg;base64,${b64}` } });
 
 // Which clockwise rotation (0/90/180/270) makes the sheet upright?
 // macOS with the optional helper (orient/orient): on-device Apple Vision. Otherwise: a quick model question.
-async function findRotation(b64, key, signal) {
+async function findRotation(b64, signal) {
   if (fs.existsSync(ORIENT_BIN)) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mathcheck-"));
     const inPath = path.join(dir, "in.jpg"), outPath = path.join(dir, "out.jpg");
@@ -114,7 +163,9 @@ async function findRotation(b64, key, signal) {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }
-  const answer = (await callMiniMax(key, [{ role: "user", content: [{ type: "text", text: ORIENT_PROMPT }, imageMsg(b64)] }],
+  const provider = selectProvider();
+  if (!provider) return { degrees: 0, method: "none" };
+  const answer = (await provider.complete(provider.key, [{ role: "user", content: [{ type: "text", text: ORIENT_PROMPT }, imageMsg(b64)] }],
     { thinking: false, maxTokens: 20, signal })).toLowerCase();
   // The top of the writing points to that edge → rotate clockwise by this much to make it upright.
   const degrees = /right/.test(answer) ? 270 : /left/.test(answer) ? 90 : /bottom/.test(answer) ? 180 : 0;
@@ -124,12 +175,10 @@ async function findRotation(b64, key, signal) {
 async function orient(req, res) {
   let input;
   try { input = await readJSON(req); } catch (e) { return send(res, e.code || 400, { error: e.message }); }
-  const key = readKey();
   const g = guard(res, 30000);
   const t0 = Date.now();
   try {
-    if (!key && !fs.existsSync(ORIENT_BIN)) return send(res, 200, { degrees: 0, method: "none" });
-    const r = await findRotation(input.image || "", key, g.signal);
+    const r = await findRotation(input.image || "", g.signal);
     log(`orientation: turn ${r.degrees}° via ${r.method} in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
     send(res, 200, r);
   } catch (e) {
@@ -142,8 +191,9 @@ async function orient(req, res) {
 async function check(req, res) {
   let input;
   try { input = await readJSON(req); } catch (e) { return send(res, e.code || 400, { error: e.message }); }
-  const key = readKey();
-  if (!key) return send(res, 500, { error: "No MiniMax key. Put it in minimax_key.txt next to server.js." });
+  const provider = selectProvider();
+  if (!provider) return send(res, 500, { error: MISSING_KEY });
+  const { name, model, key, complete } = provider;
 
   const q = (input.question || "").trim();
   const userText = q ? `The problem being solved is: ${q}\nCheck the handwritten working in this photo.`
@@ -151,20 +201,20 @@ async function check(req, res) {
   const g = guard(res, 150000);
   const started = Date.now();
   log(`check: image ${(input.image || "").length * 3 / 4 / 1024 | 0} KB ${input.size || ""}, turned ${input.degrees || 0}°, ` +
-      `${input.careful ? "careful (thinking on)" : "fast (thinking off)"}; sending to ${MODEL}…`);
+      `${input.careful ? "careful (thinking on)" : "fast (thinking off)"}; sending to ${model}…`);
   try {
-    const content = await callMiniMax(key, [
+    const content = await complete(key, [
       { role: "system", content: SYSTEM_PROMPT },
       { role: "user", content: [{ type: "text", text: userText }, imageMsg(input.image)] },
     ], { thinking: !!input.careful, signal: g.signal });
     const result = extractJSON(content);
-    log(`MiniMax replied after ${((Date.now() - started) / 1000).toFixed(1)} s; verdict: ${result ? result.verdict : "could not parse reply"}`);
-    send(res, 200, { result, raw: content, seconds: (Date.now() - started) / 1000, model: MODEL });
+    log(`${name} replied after ${((Date.now() - started) / 1000).toFixed(1)} s; verdict: ${result ? result.verdict : "could not parse reply"}`);
+    send(res, 200, { result, raw: content, seconds: (Date.now() - started) / 1000, model });
   } catch (e) {
-    if (g.timedOut) { log("MiniMax took over 150 s; gave up"); return send(res, 504, { error: "MiniMax took over 150 seconds and was stopped. Try again with the sheet clear and well lit." }); }
+    if (g.timedOut) { log(`${name} took over 150 s; gave up`); return send(res, 504, { error: `${name} took over 150 seconds and was stopped. Try again with the sheet clear and well lit.` }); }
     if (g.signal.aborted) return log("browser stopped the check");
     log(`error: ${e.message}`);
-    send(res, 502, { error: `Could not reach MiniMax: ${e.message}` });
+    send(res, 502, { error: name === "MiniMax" ? `Could not reach MiniMax: ${e.message}` : `OpenRouter request failed. ${e.message}` });
   } finally { g.done(); }
 }
 
@@ -180,7 +230,8 @@ const server = http.createServer((req, res) => {
 
 server.listen(PORT, "127.0.0.1", () => {
   console.log(`MathCheck web is running at http://localhost:${PORT}`);
-  console.log(readKey() ? "MiniMax key found." : "WARNING: no MiniMax key found.");
+  const provider = selectProvider();
+  console.log(provider ? `Using ${provider.name} model ${provider.model}.` : MISSING_KEY);
   console.log(fs.existsSync(ORIENT_BIN) ? "Orientation: Apple Vision helper (on-device)." : "Orientation: quick model check (no on-device helper on this computer).");
   console.log("Keep this window open. Close it (or press Ctrl+C) to stop the server.");
 });

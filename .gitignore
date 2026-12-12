@@ -1,7 +1,11 @@
 # Secrets: never commit the API key
 minimax_key.txt
+/openrouter_key.txt
 *.key
 .env
+
+# Project-local Node.js runtime
+/.runtime/
 
 # Built helper
 orient/orient

@@ -1,7 +1,13 @@
 @echo off
+setlocal
 rem Double-click to start MathCheck web on Windows, then it opens in your browser.
-cd /d "%~dp0"
-where node >nul 2>nul || (echo Node.js not found. Install it from https://nodejs.org & pause & exit /b 1)
-start "" powershell -NoProfile -WindowStyle Hidden -Command "Start-Sleep -Seconds 2; Start-Process http://localhost:4747"
-node server.js
+cd /d "%~dp0" || exit /b 1
+if not exist ".runtime\node\node.exe" (
+  echo Project-local Node.js is missing. See the Setup section in README.md.
+  pause
+  exit /b 1
+)
+if not defined PORT set "PORT=4747"
+start "" powershell -NoProfile -WindowStyle Hidden -Command "Start-Sleep -Seconds 2; Start-Process ('http://localhost:' + $env:PORT)"
+".runtime\node\node.exe" server.js
 pause
